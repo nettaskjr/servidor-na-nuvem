@@ -6,6 +6,11 @@ terraform {
       source  = "oracle/oci"
       version = "~> 5.0"
     }
+
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.29"
+    }
   }
 }
 
@@ -17,13 +22,30 @@ provider "oci" {
   region           = var.oci_region
 }
 
+provider "cloudflare" {
+  # Placeholder evita erro de configuração quando o túnel não é usado.
+  api_token = var.cloudflare_enable ? var.cloudflare_api_token : "0000000000000000000000000000000000000000"
+}
+
+module "cloudflare_tunnel" {
+  source = "../modules/cloudflare-tunnel"
+  count  = var.cloudflare_enable ? 1 : 0
+
+  account_id  = var.cloudflare_account_id
+  zone_id     = var.cloudflare_zone_id
+  domain      = var.cloudflare_domain
+  tunnel_name = "${var.server_name}-tunnel"
+}
+
 module "cloud_init" {
   source = "../modules/cloud-init"
 
-  ssh_public_key = var.ssh_public_key
-  os_user        = "ubuntu"
-  cloud_name     = "OCI"
-  user_password  = var.user_password
+  ssh_public_key          = var.ssh_public_key
+  os_user                 = "ubuntu"
+  cloud_name              = "OCI"
+  user_password           = var.user_password
+  cloudflare_enable       = var.cloudflare_enable
+  cloudflare_tunnel_token = try(module.cloudflare_tunnel[0].tunnel_token, "")
 }
 
 data "oci_identity_availability_domains" "ads" {
@@ -64,13 +86,13 @@ resource "oci_core_internet_gateway" "igw" {
 #   oci_open_port_numbers = [2222]        # lista de portas desejadas
 #   oci_open_port_cidr    = "1.2.3.4/32" # (opcional) CIDR de origem permitido
 resource "oci_core_security_list" "open_port" {
-  count          = var.oci_open_port_enable ? 1 : 0
+  count          = (var.oci_open_port_enable || var.cloudflare_enable) ? 1 : 0
   compartment_id = var.oci_compartment_ocid
   vcn_id         = oci_core_virtual_network.vcn.id
   display_name   = "${var.server_name}-open-port"
 
   dynamic "ingress_security_rules" {
-    for_each = var.oci_open_port_numbers
+    for_each = var.oci_open_port_enable ? var.oci_open_port_numbers : []
     content {
       description = "Allow port ${ingress_security_rules.value}"
       protocol    = "6" # TCP
@@ -105,8 +127,8 @@ resource "oci_core_subnet" "subnet" {
   display_name               = "${var.server_name}-subnet"
   prohibit_public_ip_on_vnic = false
   route_table_id             = oci_core_virtual_network.vcn.default_route_table_id
-  # Anexa a Security List criada acima quando `oci_open_port_enable` = true
-  security_list_ids = var.oci_open_port_enable ? [oci_core_security_list.open_port[0].id] : []
+  # Anexa a Security List criada acima quando há portas abertas ou túnel Cloudflare
+  security_list_ids = (var.oci_open_port_enable || var.cloudflare_enable) ? [oci_core_security_list.open_port[0].id] : []
 }
 
 resource "oci_core_instance" "servidor" {
@@ -158,4 +180,9 @@ output "cloud_init_log_command" {
 output "cloud_init_log_command_direct" {
   description = "Comando para acompanhar a saída do cloud-init em tempo real sem acessar o servidor"
   value       = "ssh ubuntu@${oci_core_instance.servidor.public_ip} 'sudo tail -f /var/log/cloud-init-output.log'"
+}
+
+output "cloudflare_urls" {
+  description = "URLs publicadas pelo túnel Cloudflare (quando habilitado)"
+  value       = try(module.cloudflare_tunnel[0].urls, {})
 }

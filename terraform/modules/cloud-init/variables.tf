@@ -19,4 +19,18 @@ variable "user_password" {
   description = "Senha do usuário padrão do sistema"
   type        = string
   default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_enable" {
+  description = "Instala o cloudflared e conecta o servidor ao túnel Cloudflare"
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_tunnel_token" {
+  description = "Token do túnel Cloudflare usado pelo cloudflared"
+  type        = string
+  default     = ""
+  sensitive   = true
 }

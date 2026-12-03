@@ -6,6 +6,11 @@ terraform {
       source  = "bpg/proxmox"
       version = "~> 0.48"
     }
+
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.29"
+    }
   }
 }
 
@@ -15,12 +20,30 @@ provider "proxmox" {
   insecure  = true
 }
 
+provider "cloudflare" {
+  # Placeholder evita erro de configuração quando o túnel não é usado.
+  api_token = var.cloudflare_enable ? var.cloudflare_api_token : "0000000000000000000000000000000000000000"
+}
+
+module "cloudflare_tunnel" {
+  source = "../modules/cloudflare-tunnel"
+  count  = var.cloudflare_enable ? 1 : 0
+
+  account_id  = var.cloudflare_account_id
+  zone_id     = var.cloudflare_zone_id
+  domain      = var.cloudflare_domain
+  tunnel_name = "${var.proxmox_vm_name}-tunnel"
+}
+
 module "cloud_init" {
   source = "../modules/cloud-init"
 
-  ssh_public_key = var.ssh_public_key
-  os_user        = var.proxmox_vm_user
-  cloud_name     = "Proxmox"
+  ssh_public_key          = var.ssh_public_key
+  os_user                 = var.proxmox_vm_user
+  cloud_name              = "Proxmox"
+  user_password           = var.user_password
+  cloudflare_enable       = var.cloudflare_enable
+  cloudflare_tunnel_token = try(module.cloudflare_tunnel[0].tunnel_token, "")
 }
 
 resource "proxmox_virtual_environment_file" "cloud_config" {
@@ -70,4 +93,9 @@ output "vm_id" {
 output "vm_name" {
   description = "Nome da VM criada"
   value       = proxmox_virtual_environment_vm.servidor.name
+}
+
+output "cloudflare_urls" {
+  description = "URLs publicadas pelo túnel Cloudflare (quando habilitado)"
+  value       = try(module.cloudflare_tunnel[0].urls, {})
 }

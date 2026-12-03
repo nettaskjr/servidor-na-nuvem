@@ -27,6 +27,15 @@ chpasswd:
     ${os_user}:${user_password}
   expire: false
 
+%{ if cloudflare_enable ~}
+# Token do túnel Cloudflare (removido após instalar o serviço)
+write_files:
+  - path: /etc/cloudflared/token
+    owner: root:root
+    permissions: '0600'
+    content: |
+      ${cloudflare_tunnel_token}
+%{ endif ~}
 # Pacotes requiridos básicos
 packages:
   - ca-certificates
@@ -54,6 +63,15 @@ packages:
 # Habilita e inicia serviços
 runcmd:
   - systemctl enable --now cockpit.socket
+%{ if cloudflare_enable ~}
+  - mkdir -p --mode=0755 /usr/share/keyrings
+  - curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg
+  - printf 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main\n' > /etc/apt/sources.list.d/cloudflared.list
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y cloudflared
+  - cloudflared service install "$(cat /etc/cloudflared/token)"
+  - rm -f /etc/cloudflared/token
+%{ endif ~}
 
 # Mantemos apenas o workaround do apt no bootcmd.
 bootcmd:

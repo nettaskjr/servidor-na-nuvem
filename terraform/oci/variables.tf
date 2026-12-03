@@ -72,6 +72,37 @@ variable "user_password" {
   default     = ""
 }
 
+variable "cloudflare_enable" {
+  description = "Instala o cloudflared e cria o túnel Cloudflare junto com o servidor"
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_api_token" {
+  description = "Cloudflare API Token com permissões de túnel e DNS"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_account_id" {
+  description = "ID da conta Cloudflare"
+  type        = string
+  default     = ""
+}
+
+variable "cloudflare_zone_id" {
+  description = "ID da zona (domínio) na Cloudflare"
+  type        = string
+  default     = ""
+}
+
+variable "cloudflare_domain" {
+  description = "Domínio base gerenciado na Cloudflare (ex.: dominio.com.br)"
+  type        = string
+  default     = ""
+}
+
 # Opção para abrir portas arbitrárias na Security List do subnet
 # Habilite definindo `oci_open_port_enable = true` em terraform.tfvars
 variable "oci_open_port_enable" {
