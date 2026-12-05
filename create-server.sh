@@ -82,6 +82,86 @@ ask_ssh_key() {
   SSH_PUBLIC_KEY="$(<"$chave")"
 }
 
+# Pergunta se o cloudflared deve ser instalado junto com o servidor.
+# Quando habilitado, nenhuma porta precisa ser aberta: o acesso ao Cockpit
+# e aos serviços publicados ocorre pelo túnel Cloudflare.
+# ask_cloudflare [usuario_do_cockpit]
+ask_cloudflare() {
+  local usuario="${1:-ubuntu}"
+
+  ask "Instalar o cloudflared e criar o túnel Cloudflare junto com o servidor (S/n)" CLOUDFLARE "N"
+
+  if [[ "$CLOUDFLARE" =~ ^[Ss]$ ]]; then
+    CLOUDFLARE_ENABLE_BOOL=true
+    warn "Com o cloudflared habilitado, NÃO é necessário abrir portas no servidor (ex.: 22)."
+    warn "O acesso será feito pelo túnel Cloudflare, inclusive ao Cockpit."
+
+    ask_secret "Cloudflare API Token" CF_API_TOKEN
+    ask "Cloudflare Account ID" CF_ACCOUNT_ID
+    ask "Cloudflare Zone ID" CF_ZONE_ID
+    ask "Domínio base gerenciado na Cloudflare (ex.: dominio.com.br)" CF_DOMAIN
+
+    CF_DOMAIN="${CF_DOMAIN#http://}"
+    CF_DOMAIN="${CF_DOMAIN#https://}"
+    CF_DOMAIN="${CF_DOMAIN%%/*}"
+    CF_DOMAIN="${CF_DOMAIN#\*.}"
+    CF_DOMAIN="${CF_DOMAIN%.}"
+
+    if [[ -z "$CF_API_TOKEN" || -z "$CF_ACCOUNT_ID" || -z "$CF_ZONE_ID" || "$CF_DOMAIN" != *.* ]]; then
+      erro "Cloudflare API Token, Account ID, Zone ID e domínio (ex.: dominio.com.br) são obrigatórios para criar o túnel."
+      exit 1
+    fi
+
+    ask_secret "Senha do usuário ${usuario} para acesso ao Cockpit via túnel" USER_PASSWORD
+
+    info "Rotas que serão criadas no túnel:"
+    info "  https://coolify.${CF_DOMAIN}          -> http://localhost:8000 (painel do Coolify)"
+    info "  https://coolify-realtime.${CF_DOMAIN} -> http://localhost:6001 (notificações em tempo real)"
+    info "  https://cockpit.${CF_DOMAIN}          -> https://localhost:9090 (terminal/Cockpit, sem porta 22)"
+    info "  https://*.${CF_DOMAIN}                -> http://localhost:80   (aplicações via Traefik)"
+  else
+    CLOUDFLARE_ENABLE_BOOL=false
+    CF_API_TOKEN=""
+    CF_ACCOUNT_ID=""
+    CF_ZONE_ID=""
+    CF_DOMAIN=""
+    USER_PASSWORD=""
+  fi
+}
+
+# Gera as linhas do terraform.tfvars relacionadas ao túnel Cloudflare.
+cloudflare_tfvars() {
+  printf 'cloudflare_enable     = %s\n' "$CLOUDFLARE_ENABLE_BOOL"
+  printf 'cloudflare_api_token  = "%s"\n' "$(hcl_escape "$CF_API_TOKEN")"
+  printf 'cloudflare_account_id = "%s"\n' "$(hcl_escape "$CF_ACCOUNT_ID")"
+  printf 'cloudflare_zone_id    = "%s"\n' "$(hcl_escape "$CF_ZONE_ID")"
+  printf 'cloudflare_domain     = "%s"\n' "$(hcl_escape "$CF_DOMAIN")"
+}
+
+# Pergunta as portas quando o túnel Cloudflare NÃO é usado.
+# ask_ports "Security Group" "22,80"
+ask_ports() {
+  local recurso="$1" padrao_portas="${2:-22,80}"
+
+  ask "Habilitar abertura de portas customizadas no ${recurso} (S/n)" ABRIR_PORTAS "S"
+  ask "Portas a abrir (separadas por vírgula)" PORTAS "$padrao_portas"
+  ask "CIDR de origem permitido para as portas" PORTAS_CIDR "0.0.0.0/0"
+
+  ABRIR_PORTAS_BOOL=false
+  if [[ "$ABRIR_PORTAS" =~ ^[Ss]$ ]]; then
+    ABRIR_PORTAS_BOOL=true
+  fi
+  PORTAS_LIMPA="${PORTAS// /}"
+  PORTAS_HCL="[${PORTAS_LIMPA//,/, }]"
+}
+
+# Mantém as portas fechadas quando o acesso será feito só pelo túnel.
+disable_ports() {
+  ABRIR_PORTAS_BOOL=false
+  PORTAS_HCL="[]"
+  PORTAS_CIDR="0.0.0.0/0"
+}
+
 # Garante que o diretório do provider existe e sobrescreve o tfvars.
 prepare_dir() {
   local cloud="$1"
@@ -154,19 +234,15 @@ setup_aws() {
   ask "Região" REGIAO "us-east-1"
   ask "Tipo de instância" TIPO "t3.micro"
   ask "Tamanho do disco inicial em GB" DISCO "50"
-  ask "Habilitar abertura de portas customizadas no Security Group (S/n)" ABRIR_PORTAS "S"
-  ask "Portas a abrir (separadas por vírgula)" PORTAS "22,80"
-  ask "CIDR de origem permitido para as portas" PORTAS_CIDR "0.0.0.0/0"
-  ask "ID da AMI (vazio = Ubuntu 22.04 LTS)" AMI ""
   ask "Nome do servidor" NOME "servidor-basico"
-  ask_ssh_key
-
-  ABRIR_PORTAS_BOOL=false
-  if [[ "$ABRIR_PORTAS" =~ ^[Ss]$ ]]; then
-    ABRIR_PORTAS_BOOL=true
+  ask_cloudflare "ubuntu"
+  if [[ "$CLOUDFLARE_ENABLE_BOOL" == true ]]; then
+    disable_ports
+  else
+    ask_ports "Security Group" "22,80"
   fi
-  PORTAS_LIMPA="${PORTAS// /}"
-  PORTAS_HCL="[${PORTAS_LIMPA//,/, }]"
+  ask "ID da AMI (vazio = Ubuntu 22.04 LTS)" AMI ""
+  ask_ssh_key
 
   cat > "${dir}/terraform.tfvars" <<EOF
 # Credenciais AWS (não versionar este arquivo)
@@ -180,7 +256,9 @@ aws_open_port_enable  = $ABRIR_PORTAS_BOOL
 aws_open_port_numbers = $PORTAS_HCL
 aws_open_port_cidr    = "$(hcl_escape "$PORTAS_CIDR")"
 server_name           = "$(hcl_escape "$NOME")"
+$(cloudflare_tfvars)
 ssh_public_key        = "$(hcl_escape "$SSH_PUBLIC_KEY")"
+user_password         = "$(hcl_escape "$USER_PASSWORD")"
 EOF
   ok "terraform.tfvars gerado em ${dir}"
   run_terraform aws
@@ -202,18 +280,14 @@ setup_gcp() {
   ask "Zona" ZONA "us-central1-a"
   ask "Tipo de máquina" TIPO "e2-micro"
   ask "Tamanho do disco inicial em GB" DISCO "50"
-  ask "Habilitar abertura de portas customizadas no firewall (S/n)" ABRIR_PORTAS "S"
-  ask "Portas a abrir (separadas por vírgula)" PORTAS "22,80"
-  ask "CIDR de origem permitido para as portas" PORTAS_CIDR "0.0.0.0/0"
   ask "Nome do servidor" NOME "servidor-basico"
-  ask_ssh_key
-
-  ABRIR_PORTAS_BOOL=false
-  if [[ "$ABRIR_PORTAS" =~ ^[Ss]$ ]]; then
-    ABRIR_PORTAS_BOOL=true
+  ask_cloudflare "ubuntu"
+  if [[ "$CLOUDFLARE_ENABLE_BOOL" == true ]]; then
+    disable_ports
+  else
+    ask_ports "firewall" "22,80"
   fi
-  PORTAS_LIMPA="${PORTAS// /}"
-  PORTAS_HCL="[${PORTAS_LIMPA//,/, }]"
+  ask_ssh_key
 
   cat > "${dir}/terraform.tfvars" <<EOF
 # Credenciais GCP (não versionar este arquivo)
@@ -227,7 +301,9 @@ gcp_open_port_enable  = $ABRIR_PORTAS_BOOL
 gcp_open_port_numbers = $PORTAS_HCL
 gcp_open_port_cidr    = "$(hcl_escape "$PORTAS_CIDR")"
 server_name           = "$(hcl_escape "$NOME")"
+$(cloudflare_tfvars)
 ssh_public_key        = "$(hcl_escape "$SSH_PUBLIC_KEY")"
+user_password         = "$(hcl_escape "$USER_PASSWORD")"
 EOF
   ok "terraform.tfvars gerado em ${dir}"
   run_terraform gcp
@@ -250,18 +326,14 @@ setup_azure() {
   ask "Localização (location)" LOC "eastus"
   ask "Tamanho da VM" TAM "Standard_B1s"
   ask "Tamanho do disco inicial em GB" DISCO "50"
-  ask "Habilitar abertura de portas customizadas no Network Security Group (S/n)" ABRIR_PORTAS "S"
-  ask "Portas a abrir (separadas por vírgula)" PORTAS "22,80"
-  ask "CIDR de origem permitido para as portas" PORTAS_CIDR "0.0.0.0/0"
   ask "Nome do servidor" NOME "servidor-basico"
-  ask_ssh_key
-
-  ABRIR_PORTAS_BOOL=false
-  if [[ "$ABRIR_PORTAS" =~ ^[Ss]$ ]]; then
-    ABRIR_PORTAS_BOOL=true
+  ask_cloudflare "azureuser"
+  if [[ "$CLOUDFLARE_ENABLE_BOOL" == true ]]; then
+    disable_ports
+  else
+    ask_ports "Network Security Group" "22,80"
   fi
-  PORTAS_LIMPA="${PORTAS// /}"
-  PORTAS_HCL="[${PORTAS_LIMPA//,/, }]"
+  ask_ssh_key
 
   cat > "${dir}/terraform.tfvars" <<EOF
 # Credenciais Azure (não versionar este arquivo)
@@ -276,7 +348,9 @@ azure_open_port_enable  = $ABRIR_PORTAS_BOOL
 azure_open_port_numbers = $PORTAS_HCL
 azure_open_port_cidr    = "$(hcl_escape "$PORTAS_CIDR")"
 server_name             = "$(hcl_escape "$NOME")"
+$(cloudflare_tfvars)
 ssh_public_key          = "$(hcl_escape "$SSH_PUBLIC_KEY")"
+user_password           = "$(hcl_escape "$USER_PASSWORD")"
 EOF
   ok "terraform.tfvars gerado em ${dir}"
   run_terraform azure
@@ -302,19 +376,17 @@ setup_oci() {
   ask "OCPUs (0 = shape não-flexível)" OCPUS "2"
   ask "Memória em GB (0 = shape não-flexível)" MEMORIA "12"
   ask "Tamanho do disco inicial em GB" DISCO "50"
-  ask "Habilitar abertura de portas customizadas na Security List (S/n)" ABRIR_PORTAS "S"
-  ask "Portas a abrir (separadas por vírgula)" PORTAS "22"
-  ask "CIDR de origem permitido para as portas" PORTAS_CIDR "0.0.0.0/0"
   ask "Nome do servidor" NOME "servidor"
-  ask_ssh_key
-  ask_secret "Senha para acesso ao Cockpit/Console" USER_PASSWORD
-
-  ABRIR_PORTAS_BOOL=false
-  if [[ "$ABRIR_PORTAS" =~ ^[Ss]$ ]]; then
-    ABRIR_PORTAS_BOOL=true
+  ask_cloudflare "ubuntu"
+  if [[ "$CLOUDFLARE_ENABLE_BOOL" == true ]]; then
+    disable_ports
+  else
+    ask_ports "Security List" "22"
   fi
-  PORTAS_LIMPA="${PORTAS// /}"
-  PORTAS_HCL="[${PORTAS_LIMPA//,/, }]"
+  ask_ssh_key
+  if [[ "$CLOUDFLARE_ENABLE_BOOL" != true ]]; then
+    ask_secret "Senha para acesso ao Cockpit/Console" USER_PASSWORD
+  fi
 
   USER_PASSWORD_HCL="$(hcl_escape "$USER_PASSWORD")"
 
@@ -334,6 +406,7 @@ oci_open_port_enable  = $ABRIR_PORTAS_BOOL
 oci_open_port_numbers = $PORTAS_HCL
 oci_open_port_cidr    = "$(hcl_escape "$PORTAS_CIDR")"
 server_name           = "$(hcl_escape "$NOME")"
+$(cloudflare_tfvars)
 ssh_public_key        = "$(hcl_escape "$SSH_PUBLIC_KEY")"
 user_password         = "$USER_PASSWORD_HCL"
 EOF
@@ -359,6 +432,7 @@ setup_proxmox() {
   ask "Template a clonar (VM ID do template com cloud-init)" TEMPLATE_ID "9000"
   ask "Nome do servidor" NOME "servidor-basico"
   ask "Usuário SSH dentro da VM" VM_USER "ubuntu"
+  ask_cloudflare "$VM_USER"
   ask_ssh_key
 
   cat > "${dir}/terraform.tfvars" <<EOF
@@ -371,7 +445,9 @@ proxmox_vm_id           = $(hcl_escape "$VM_ID")
 proxmox_template_id     = $(hcl_escape "$TEMPLATE_ID")
 proxmox_vm_name         = "$(hcl_escape "$NOME")"
 proxmox_vm_user         = "$(hcl_escape "$VM_USER")"
+$(cloudflare_tfvars)
 ssh_public_key          = "$(hcl_escape "$SSH_PUBLIC_KEY")"
+user_password           = "$(hcl_escape "$USER_PASSWORD")"
 EOF
   ok "terraform.tfvars gerado em ${dir}"
   run_terraform proxmox

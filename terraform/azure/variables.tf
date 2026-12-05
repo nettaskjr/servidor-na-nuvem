@@ -68,3 +68,41 @@ variable "ssh_public_key" {
   description = "Chave pública SSH para acesso"
   type        = string
 }
+
+variable "user_password" {
+  description = "Senha do usuário padrão do sistema"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_enable" {
+  description = "Instala o cloudflared e cria o túnel Cloudflare junto com o servidor"
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_api_token" {
+  description = "Cloudflare API Token com permissões de túnel e DNS"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_account_id" {
+  description = "ID da conta Cloudflare"
+  type        = string
+  default     = ""
+}
+
+variable "cloudflare_zone_id" {
+  description = "ID da zona (domínio) na Cloudflare"
+  type        = string
+  default     = ""
+}
+
+variable "cloudflare_domain" {
+  description = "Domínio base gerenciado na Cloudflare (ex.: dominio.com.br)"
+  type        = string
+  default     = ""
+}

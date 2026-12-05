@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 5.0"
     }
+
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.29"
+    }
   }
 }
 
@@ -16,12 +21,30 @@ provider "google" {
   zone        = var.gcp_zone
 }
 
+provider "cloudflare" {
+  # Placeholder evita erro de configuração quando o túnel não é usado.
+  api_token = var.cloudflare_enable ? var.cloudflare_api_token : "0000000000000000000000000000000000000000"
+}
+
+module "cloudflare_tunnel" {
+  source = "../modules/cloudflare-tunnel"
+  count  = var.cloudflare_enable ? 1 : 0
+
+  account_id  = var.cloudflare_account_id
+  zone_id     = var.cloudflare_zone_id
+  domain      = var.cloudflare_domain
+  tunnel_name = "${var.server_name}-tunnel"
+}
+
 module "cloud_init" {
   source = "../modules/cloud-init"
 
-  ssh_public_key = var.ssh_public_key
-  os_user        = "ubuntu"
-  cloud_name     = "GCP"
+  ssh_public_key          = var.ssh_public_key
+  os_user                 = "ubuntu"
+  cloud_name              = "GCP"
+  user_password           = var.user_password
+  cloudflare_enable       = var.cloudflare_enable
+  cloudflare_tunnel_token = try(module.cloudflare_tunnel[0].tunnel_token, "")
 }
 
 resource "google_compute_network" "rede" {
@@ -85,4 +108,9 @@ output "ssh_command" {
 output "cloud_init_log_command" {
   description = "Comando para acompanhar a saída do cloud-init em tempo real"
   value       = "sudo tail -f /var/log/cloud-init-output.log"
+}
+
+output "cloudflare_urls" {
+  description = "URLs publicadas pelo túnel Cloudflare (quando habilitado)"
+  value       = try(module.cloudflare_tunnel[0].urls, {})
 }
